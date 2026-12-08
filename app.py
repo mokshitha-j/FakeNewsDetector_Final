@@ -74,6 +74,8 @@ def is_in_dataset(text: str) -> bool:
 # -------------------------
 # Explanation Generator
 # -------------------------
+
+
 def generate_explanation(text, label, score, keywords):
     lang = detect_language(text)
     explanation = f"**Detected Language:** {lang}\n\n"
@@ -193,10 +195,14 @@ if news_text:
     st.write(highlighted, unsafe_allow_html=True)
 
     translated = translate_to_english(news_text)
-    if translated != news_text:
-        st.subheader("Translated Text (English):")
-        st.write(translated)
 
+    if detect_language(news_text) != "en":
+        st.subheader("English Translation:")
+        if translated and translated != news_text:
+            st.success(translated)
+        else:
+            st.warning("Translation unavailable. Please try again.")
+            
     lang = detect_language(news_text)
     detected_keywords = [kw for kw in FAKE_KEYWORDS.get(lang, []) if kw in news_text]
 
