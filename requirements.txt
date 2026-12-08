@@ -1,6 +1,9 @@
+
 streamlit
 joblib
 pandas
 scikit-learn
 langdetect
 deep-translator
+Pillow
+pytesseract
