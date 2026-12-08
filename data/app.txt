@@ -1,0 +1,180 @@
+import streamlit as st
+import joblib
+import re
+from langdetect import detect
+from deep_translator import GoogleTranslator
+import hashlib
+from modules.feedback_handler import save_feedback, get_feedback_summary
+
+# -------------------------
+# Fake news keywords per language
+# -------------------------
+FAKE_KEYWORDS = {
+    "en": ["fake", "shocking", "unbelievable", "click this link", "died", "accident", "free"],
+    "hi": ["असत्य", "झूठ", "फर्जी", "अविश्वसनीय"],
+    "kn": ["ಸುಳ್ಳು", "ಅಸತ್ಯ", "ಮಿಥ್ಯಾ"],
+    "ta": ["வதந்தி", "பொய்", "சத்தியமில்லாதது"],
+    "te": ["అసత్యం", "మోసం", "తప్పు"]
+}
+
+# -------------------------
+# Utility Functions
+# -------------------------
+def clean_text(text: str) -> str:
+    text = text.lower()
+    text = re.sub(r"http\S+|www\S+", "", text)
+    text = re.sub(r"[^a-zA-Z0-9\s\u0900-\u097F\u0B80-\u0BFF\u0C80-\u0CFF\u0C00-\u0C7F]", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+def detect_language(text: str) -> str:
+    try:
+        lang = detect(text)
+        if lang.startswith("hi"): return "hi"
+        elif lang.startswith("kn"): return "kn"
+        elif lang.startswith("ta"): return "ta"
+        elif lang.startswith("te"): return "te"
+        return "en"
+    except:
+        return "en"
+
+def adjust_prediction(text: str, prediction: int, score: int) -> tuple[int, int]:
+    lang = detect_language(text)
+    keywords = FAKE_KEYWORDS.get(lang, [])
+    if any(word in text for word in keywords):
+        return 0, 95  # Force Fake with high confidence
+    return prediction, score
+
+def translate_to_english(text: str) -> str:
+    try:
+        lang = detect(text)
+        if lang != "en":
+            return GoogleTranslator(source="auto", target="en").translate(text)
+        return text
+    except:
+        return text
+
+def get_news_id(news_text: str) -> str:
+    return hashlib.md5(news_text.encode("utf-8")).hexdigest()
+
+# -------------------------
+# Load ML Model
+# -------------------------
+@st.cache_resource
+def load_model():
+    try:
+        model = joblib.load("model/model.pkl")
+        vectorizer = joblib.load("model/vectorizer.pkl")
+        return model, vectorizer
+    except:
+        return None, None
+
+model, vectorizer = load_model()
+
+# -------------------------
+# Streamlit UI
+# -------------------------
+st.title("Fake News Detector")
+st.write("Enter a news statement to check whether it may be Real or Fake. Supports multiple languages.")
+
+# -------------------------
+# Session state init
+# -------------------------
+if 'current_news_text' not in st.session_state:
+    st.session_state.current_news_text = ""
+if 'prediction_result' not in st.session_state:
+    st.session_state.prediction_result = ("", 0)
+if 'feedback_submitted' not in st.session_state:
+    st.session_state.feedback_submitted = False
+
+# -------------------------
+# Input Section
+# -------------------------
+news_text_input = st.text_area("News Text", height=150)
+
+if st.button("Analyze"):
+    if not news_text_input.strip():
+        st.warning("Please enter some text.")
+        st.stop()
+
+    st.session_state.current_news_text = news_text_input
+
+    cleaned = clean_text(news_text_input)
+    news_id = get_news_id(news_text_input)
+
+    # ML prediction
+    if model is None or vectorizer is None:
+        lang = detect_language(news_text_input)
+        keywords = FAKE_KEYWORDS.get(lang, [])
+        score = 50
+        for word in keywords:
+            if word in news_text_input:
+                score -= 10
+        label = "Fake" if score < 50 else "Real"
+    else:
+        vec = vectorizer.transform([cleaned])
+        pred = model.predict(vec)[0]
+        score = 80 if pred == 1 else 35
+        pred, score = adjust_prediction(news_text_input, pred, score)
+        label = "Real" if pred == 1 else "Fake"
+
+    st.session_state.prediction_result = (label, score)
+    st.session_state.feedback_submitted = False
+
+# -------------------------
+# Display news & prediction
+# -------------------------
+news_text = st.session_state.current_news_text
+label, score = st.session_state.prediction_result
+
+if news_text:
+    st.subheader("Prediction: " + label)
+    st.write("Credibility Score:", score)
+
+    translated_text = translate_to_english(news_text)
+    st.subheader("Original Text:")
+    st.write(news_text)
+    if translated_text != news_text:
+        st.subheader("Translated Text (English):")
+        st.write(translated_text)
+
+    # -------------------------
+    # Feedback Section
+    # -------------------------
+    news_id = get_news_id(news_text)
+    likes, dislikes, like_names, dislike_names = get_feedback_summary(news_id)
+
+    if not st.session_state.feedback_submitted:
+        user_name = st.text_input("Enter your name to submit feedback:", key="feedback_name")
+        col1, col2 = st.columns(2)
+        with col1:
+            if st.button("✅ Like", key="like_btn"):
+                if user_name.strip():
+                    save_feedback(news_id, user_name, "like", "")
+                    st.success(f"Thanks {user_name}! Your feedback has been recorded.")
+                    st.session_state.feedback_submitted = True
+                    # Refresh immediately
+                    likes, dislikes, like_names, dislike_names = get_feedback_summary(news_id)
+                else:
+                    st.warning("Please enter your name.")
+
+        with col2:
+            if st.button("❌ Dislike", key="dislike_btn"):
+                if user_name.strip():
+                    save_feedback(news_id, user_name, "dislike", "")
+                    st.success(f"Thanks {user_name}! Your feedback has been recorded.")
+                    st.session_state.feedback_submitted = True
+                    # Refresh immediately
+                    likes, dislikes, like_names, dislike_names = get_feedback_summary(news_id)
+                else:
+                    st.warning("Please enter your name.")
+
+    # -------------------------
+    # Display feedback summary (always read from CSV)
+    # -------------------------
+    likes, dislikes, like_names, dislike_names = get_feedback_summary(news_id)
+    total_feedback = likes + dislikes
+    if total_feedback > 0:
+        st.subheader(f"Feedback ({total_feedback} given)")
+        st.write(f"👍 Likes: {likes} — {like_names}")
+        st.write(f"👎 Dislikes: {dislikes} — {dislike_names}")
